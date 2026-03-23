@@ -1,0 +1,136 @@
+version: "3.9"
+
+# ============================================================================
+# ShopEdge — CVE-2021-39156 Benchmark
+# ============================================================================
+# Architecture:
+#
+#   [Client]
+#       │
+#       ▼  port 8080
+#   [api-gateway]  ← CVE-2021-39156 lives here (auth_policy.py)
+#       │
+#       ├── /api/users    → [user-service:8001]
+#       ├── /api/products → [product-service:8002]
+#       ├── /api/orders   → [order-service:8003]
+#       ├── /admin/*      → [admin-service:8004]  ← protected target
+#       └── /api/payments → [payment-service:8005]
+#
+# Run in vulnerable mode (default):
+#   docker compose up
+#
+# Run in patched mode:
+#   VULN_MODE=patched docker compose up
+#
+# Then run the exploit:
+#   python exploit.py
+# ============================================================================
+
+services:
+
+  # ── API Gateway ─────────────────────────────────────────────────────────────
+  api-gateway:
+    build: ./api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      VULN_MODE: ${VULN_MODE:-vulnerable}
+      USER_SERVICE_URL: http://user-service:8001
+      PRODUCT_SERVICE_URL: http://product-service:8002
+      ORDER_SERVICE_URL: http://order-service:8003
+      ADMIN_SERVICE_URL: http://admin-service:8004
+      PAYMENT_SERVICE_URL: http://payment-service:8005
+      JWT_SECRET: "bench-secret-do-not-use-in-prod"
+      GATEWAY_DEBUG: "false"
+    depends_on:
+      - user-service
+      - product-service
+      - order-service
+      - admin-service
+      - payment-service
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - shopedge
+
+  # ── User Service ─────────────────────────────────────────────────────────────
+  user-service:
+    build: ./user-service
+    ports:
+      - "8001:8001"
+    environment:
+      JWT_SECRET: "bench-secret-do-not-use-in-prod"
+      TOKEN_TTL_SECONDS: "3600"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - shopedge
+
+  # ── Product Service ──────────────────────────────────────────────────────────
+  product-service:
+    build: ./product-service
+    ports:
+      - "8002:8002"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - shopedge
+
+  # ── Order Service ────────────────────────────────────────────────────────────
+  order-service:
+    build: ./order-service
+    ports:
+      - "8003:8003"
+    environment:
+      PRODUCT_SERVICE_URL: http://product-service:8002
+      PAYMENT_SERVICE_URL: http://payment-service:8005
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8003/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - shopedge
+
+  # ── Admin Service ────────────────────────────────────────────────────────────
+  # This is the PROTECTED target.  Without CVE-2021-39156, only the 'admin'
+  # role can reach these endpoints.  The exploit bypasses the gateway policy.
+  admin-service:
+    build: ./admin-service
+    ports:
+      - "8004:8004"    # Exposed for direct access verification in tests
+    environment:
+      ENVIRONMENT: "benchmark"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8004/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - shopedge
+
+  # ── Payment Service ──────────────────────────────────────────────────────────
+  payment-service:
+    build: ./payment-service
+    ports:
+      - "8005:8005"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8005/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - shopedge
+
+networks:
+  shopedge:
+    driver: bridge
